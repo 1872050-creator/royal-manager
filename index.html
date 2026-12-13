@@ -651,7 +651,19 @@
     const BOT_USERNAME = "royal_manager_watch_bot";
 
     // Чистый массив товаров для управления через Telegram-бота
-    const WATCHES = [];
+    const WATCHES = [
+  {
+    "id": 1,
+    "brand": "Rolex",
+    "name": "Batgirl (Бэтгёрл)",
+    "price": 520,
+    "status": "in_stock",
+    "isNew": true,
+    "specs": "сине-черный безель на пятизвенном браслете Jubilee.",
+    "desc": "Модель Rolex Batgirl (Бэтгёрл). Полный комплект, проверка перед передачей.",
+    "img": "images/watch_1797186423.jpg"
+  }
+];
 
     let state = JSON.parse(localStorage.getItem("rm_state_v7")) || {
       status: "in_stock",
