@@ -1,0 +1,985 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>ROYAL MANAGER — Haute Horlogerie</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg: #070708;
+      --surface: #111113;
+      --surface-2: #18181b;
+      --accent: #ffffff;
+      --accent-text: #070708;
+      --text: #f4f4f5;
+      --muted: #8e8e93;
+      --border: rgba(255, 255, 255, 0.1);
+      --bg-blur: 16px;
+      --bg-bright: 1;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+
+    html, body {
+      width: 100%;
+      min-height: 100vh;
+      min-height: 100dvh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: 'Plus Jakarta Sans', -apple-system, sans-serif;
+      overflow-x: hidden;
+    }
+
+    body {
+      padding-bottom: calc(96px + env(safe-area-inset-bottom));
+      filter: brightness(var(--bg-bright));
+    }
+
+    body.no-anim * {
+      animation: none !important;
+      transition: none !important;
+    }
+
+    /* Фоновая корона */
+    .bg-watermark {
+      position: fixed;
+      top: 48%; left: 50%;
+      transform: translate(-50%, -50%);
+      width: 240px; height: 240px;
+      opacity: 0.035;
+      pointer-events: none;
+      z-index: 0;
+    }
+
+    /* ================= ЭКРАН ЗАГРУЗКИ (ПОЛНЫЙ ЭКРАН 100dvh + ГАРАНТИРОВАННЫЙ ВЫХОД) ================= */
+    #splash {
+      position: fixed;
+      top: 0; left: 0; right: 0; bottom: 0;
+      width: 100vw;
+      height: 100vh;
+      height: 100dvh;
+      z-index: 99999;
+      background: radial-gradient(circle at 50% 45%, #18181b 0%, #050506 85%);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      transition: opacity 0.6s ease, visibility 0.6s ease;
+    }
+    #splash.hide {
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+    }
+    .splash-center {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 24px;
+    }
+    .splash-crown {
+      width: 84px;
+      height: 84px;
+      filter: drop-shadow(0 0 24px rgba(255, 255, 255, 0.28));
+      animation: crownPulse 2s ease-in-out infinite;
+    }
+    @keyframes crownPulse {
+      0%, 100% { transform: scale(1); filter: drop-shadow(0 0 18px rgba(255,255,255,0.22)); }
+      50% { transform: scale(1.05); filter: drop-shadow(0 0 34px rgba(255,255,255,0.55)); }
+    }
+    .splash-bottom {
+      position: absolute;
+      bottom: calc(44px + env(safe-area-inset-bottom));
+      left: 24px;
+      right: 24px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 14px;
+    }
+    .splash-bar {
+      width: 200px;
+      height: 2.5px;
+      background: rgba(255, 255, 255, 0.14);
+      border-radius: 4px;
+      overflow: hidden;
+    }
+    .splash-fill {
+      height: 100%;
+      width: 0%;
+      background: #ffffff;
+      box-shadow: 0 0 12px #ffffff;
+      animation: loadLine 2.1s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+    @keyframes loadLine { to { width: 100%; } }
+    .splash-brand {
+      font-family: 'Cinzel', Georgia, serif;
+      font-size: 18px;
+      font-weight: 700;
+      letter-spacing: 5px;
+      background: linear-gradient(110deg, #8e8e93 15%, #ffffff 50%, #8e8e93 85%);
+      background-size: 220% auto;
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      opacity: 0;
+      transform: translateY(6px);
+      animation: textReveal 0.8s ease 0.3s forwards, shimmerTxt 2s linear infinite;
+    }
+    @keyframes textReveal { to { opacity: 1; transform: translateY(0); } }
+    @keyframes shimmerTxt { to { background-position: 220% center; } }
+
+    /* ================= ШАПКА ================= */
+    header {
+      position: sticky; top: 0; z-index: 50;
+      background: rgba(7, 7, 8, 0.86);
+      backdrop-filter: blur(var(--bg-blur));
+      -webkit-backdrop-filter: blur(var(--bg-blur));
+      border-bottom: 1px solid var(--border);
+      padding: 14px 16px 12px;
+    }
+    .top-bar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+    .brand-wrap { display: flex; align-items: center; gap: 9px; }
+    .brand-title {
+      font-family: 'Cinzel', serif;
+      font-size: 17px; font-weight: 700; letter-spacing: 2.5px; color: #ffffff;
+    }
+    .prize-pill {
+      font-size: 11px; font-weight: 600; padding: 6px 12px; border-radius: 20px;
+      border: 1px solid rgba(255,255,255,0.22);
+      color: #ffffff; background: rgba(255,255,255,0.06);
+      cursor: pointer; display: flex; align-items: center; gap: 5px;
+    }
+
+    /* Вкладки статуса: В наличии / Под заказ / SOLD */
+    .status-tabs {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px;
+      background: var(--surface); padding: 4px; border-radius: 12px;
+      border: 1px solid var(--border); margin-bottom: 10px;
+    }
+    .status-btn {
+      background: transparent; border: none; color: var(--muted);
+      padding: 8px 4px; border-radius: 9px; font-size: 11px; font-weight: 600;
+      cursor: pointer; transition: 0.2s;
+    }
+    .status-btn.active {
+      background: var(--accent);
+      color: var(--accent-text);
+    }
+
+    /* Поиск + Кнопка Фильтры */
+    .search-row { display: flex; gap: 8px; margin-bottom: 10px; }
+    .search-input {
+      flex: 1; background: var(--surface); border: 1px solid var(--border);
+      color: var(--text); padding: 10px 14px; border-radius: 11px;
+      font-size: 13px; outline: none;
+    }
+    .search-input::placeholder { color: var(--muted); }
+    .filter-toggle {
+      background: var(--surface); border: 1px solid var(--border);
+      color: var(--text); padding: 0 13px; border-radius: 11px;
+      font-size: 12px; font-weight: 600; cursor: pointer;
+      display: flex; align-items: center; gap: 6px;
+    }
+    .filter-toggle.active {
+      background: var(--accent); color: var(--accent-text); border-color: var(--accent);
+    }
+
+    /* Выдвижная панель фильтров */
+    .filter-drawer {
+      display: none; background: var(--surface); border: 1px solid var(--border);
+      border-radius: 12px; padding: 12px; margin-bottom: 10px;
+    }
+    .filter-drawer.open { display: block; }
+    .filter-label { font-size: 10px; text-transform: uppercase; letter-spacing: 1px; color: var(--muted); margin-bottom: 6px; }
+    .sort-row { display: flex; gap: 6px; flex-wrap: wrap; }
+    .sort-chip {
+      padding: 6px 10px; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--surface-2); color: var(--muted); font-size: 11px; font-weight: 500; cursor: pointer;
+    }
+    .sort-chip.active { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+
+    /* Чипсы брендов */
+    .chips { display: flex; gap: 7px; overflow-x: auto; scrollbar-width: none; }
+    .chips::-webkit-scrollbar { display: none; }
+    .chip {
+      padding: 6px 12px; border-radius: 20px; border: 1px solid var(--border);
+      background: var(--surface); color: var(--muted); font-size: 11px; font-weight: 600;
+      white-space: nowrap; cursor: pointer;
+    }
+    .chip.active { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+
+    /* ================= КАТАЛОГ И КАРТОЧКИ ================= */
+    .section { display: none; padding: 14px 16px; position: relative; z-index: 1; }
+    .section.active { display: block; }
+    .meta-row {
+      display: flex; justify-content: space-between; align-items: center;
+      margin-bottom: 12px; font-size: 12px; color: var(--muted);
+    }
+    .live-dot {
+      display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+      background: #22c55e; margin-right: 6px; box-shadow: 0 0 8px #22c55e;
+    }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .empty-state {
+      grid-column: 1 / -1; text-align: center; padding: 54px 20px;
+      background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
+    }
+    .card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 16px; overflow: hidden; display: flex; flex-direction: column;
+      position: relative; transition: transform 0.18s ease;
+    }
+    .card:active { transform: scale(0.98); }
+    .card-img-wrap { position: relative; aspect-ratio: 4/5; background: #161618; }
+    .card-img { width: 100%; height: 100%; object-fit: cover; }
+    .badges-left {
+      position: absolute; top: 8px; left: 8px; display: flex; flex-direction: column; gap: 4px;
+    }
+    .badge-new {
+      background: #ffffff; color: #070708; font-size: 9px; font-weight: 800;
+      padding: 3px 7px; border-radius: 6px; letter-spacing: 0.8px; text-transform: uppercase;
+      box-shadow: 0 4px 12px rgba(0,0,0,0.5);
+    }
+    .badge-sold {
+      background: rgba(239, 68, 68, 0.9); color: #ffffff; font-size: 9px; font-weight: 700;
+      padding: 3px 7px; border-radius: 6px; letter-spacing: 0.8px;
+    }
+    .fav-btn {
+      position: absolute; top: 8px; right: 8px; width: 30px; height: 30px;
+      border-radius: 50%; background: rgba(7, 7, 8, 0.72);
+      border: 1px solid rgba(255,255,255,0.14); color: #ffffff;
+      display: flex; align-items: center; justify-content: center;
+      cursor: pointer; transition: transform 0.2s;
+    }
+    .fav-btn.liked { color: #ff2d55; border-color: rgba(255,45,85,0.45); animation: heartPop 0.36s ease; }
+    @keyframes heartPop { 0%{transform:scale(1)} 45%{transform:scale(1.35)} 100%{transform:scale(1)} }
+    .card-body { padding: 11px; flex: 1; display: flex; flex-direction: column; justify-content: space-between; }
+    .card-brand { font-size: 10px; letter-spacing: 1.2px; color: var(--muted); text-transform: uppercase; font-weight: 600; }
+    .card-title { font-size: 13.5px; font-weight: 600; line-height: 1.3; margin: 4px 0 9px; color: var(--text); }
+    .price-tag {
+      display: inline-block; background: rgba(255,255,255,0.08);
+      border: 1px solid rgba(255,255,255,0.12);
+      padding: 4px 9px; border-radius: 8px; font-size: 12px; font-weight: 700; color: #ffffff;
+    }
+
+    /* ================= РУЛЕТКА В ВИДЕ ЧАСОВ ROLEX ================= */
+    .roulette-card {
+      background: linear-gradient(180deg, #131316 0%, #0a0a0c 100%);
+      border: 1px solid var(--border); border-radius: 22px;
+      padding: 22px 16px; text-align: center;
+    }
+    .wheel-wrap {
+      position: relative; width: 264px; height: 264px; margin: 26px auto;
+      display: flex; align-items: center; justify-content: center;
+    }
+    /* Ушки корпуса Rolex сверху и снизу */
+    .wheel-wrap::before {
+      content: ""; position: absolute; inset: -16px 46px;
+      background: linear-gradient(90deg, #27272a, #52525b, #27272a);
+      border-radius: 18px; z-index: 0; border: 1px solid rgba(255,255,255,0.18);
+    }
+    /* Заводная головка справа */
+    .wheel-wrap::after {
+      content: ""; position: absolute; right: -12px; top: 50%; transform: translateY(-50%);
+      width: 14px; height: 34px; border-radius: 4px;
+      background: repeating-linear-gradient(0deg, #d4d4d8 0px, #71717a 3px, #f4f4f5 6px);
+      border: 1px solid #3f3f46; z-index: 1;
+    }
+    /* Треугольный указатель на 12 часах */
+    .watch-pointer {
+      position: absolute; top: -11px; left: 50%; transform: translateX(-50%);
+      width: 0; height: 0;
+      border-left: 11px solid transparent; border-right: 11px solid transparent;
+      border-top: 20px solid #ffffff;
+      z-index: 10; filter: drop-shadow(0 3px 8px rgba(0,0,0,0.9));
+    }
+    /* Рифлёный безель и циферблат */
+    #wheel {
+      position: relative; z-index: 2;
+      width: 256px; height: 256px; border-radius: 50%;
+      border: 10px dashed #e4e4e7;
+      box-shadow: 0 0 0 4px #18181b, inset 0 0 24px rgba(0,0,0,0.85), 0 14px 34px rgba(0,0,0,0.8);
+      background: conic-gradient(
+        #18181b 0deg 60deg,
+        #27272a 60deg 120deg,
+        #0f0f11 120deg 180deg,
+        #18181b 180deg 240deg,
+        #27272a 240deg 300deg,
+        #0f0f11 300deg 360deg
+      );
+      will-change: transform;
+    }
+    /* Центральная ось стрелок */
+    .wheel-hub {
+      position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+      width: 34px; height: 34px; border-radius: 50%;
+      background: radial-gradient(circle, #ffffff 0%, #a1a1aa 100%);
+      border: 3px solid #09090b; z-index: 6;
+      box-shadow: 0 2px 10px rgba(0,0,0,0.8);
+    }
+    .w-label {
+      position: absolute; top: 50%; left: 50%;
+      width: 82px; text-align: center;
+      font-size: 10px; font-weight: 700; color: #ffffff;
+      text-transform: uppercase; letter-spacing: 0.4px; line-height: 1.2;
+      pointer-events: none;
+    }
+    .btn-primary {
+      width: 100%; padding: 14px; border-radius: 13px; border: none;
+      background: var(--accent); color: var(--accent-text);
+      font-weight: 700; font-size: 12px; letter-spacing: 1px;
+      text-transform: uppercase; cursor: pointer; margin-top: 12px;
+    }
+    .btn-primary:disabled { opacity: 0.4; cursor: not-allowed; }
+    .btn-secondary {
+      width: 100%; padding: 13px; border-radius: 13px;
+      border: 1px solid rgba(255,255,255,0.2); background: rgba(255,255,255,0.04);
+      color: #ffffff; font-size: 12px; font-weight: 600; cursor: pointer; margin-top: 9px;
+    }
+    .timer-box {
+      margin-top: 14px; padding: 12px; border-radius: 12px;
+      background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.14);
+    }
+
+    /* ================= КАБИНЕТ И ОФОРМЛЕНИЕ ================= */
+    .settings-group {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 16px; overflow: hidden; margin-top: 14px;
+    }
+    .set-row {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 13px 15px; border-bottom: 1px solid var(--border); font-size: 13px;
+    }
+    .set-row:last-child { border-bottom: none; }
+    .set-row input[type="range"] { width: 115px; accent-color: #ffffff; }
+    .accent-dots { display: flex; gap: 8px; }
+    .dot-btn {
+      width: 24px; height: 24px; border-radius: 50%; border: 2px solid transparent; cursor: pointer;
+    }
+    .dot-btn.active { border-color: #ffffff; transform: scale(1.12); }
+    .credits {
+      text-align: center; margin-top: 22px; font-size: 12px; color: var(--muted); line-height: 1.7;
+    }
+    .credits strong { color: #ffffff; font-weight: 600; }
+
+    /* ================= МОДАЛЬНОЕ ОКНО ТОВАРА ================= */
+    .modal-bg {
+      position: fixed; inset: 0; background: rgba(0,0,0,0.84); z-index: 1000;
+      display: none; align-items: flex-end;
+    }
+    .modal-bg.open { display: flex; }
+    .sheet {
+      width: 100%; max-height: 90dvh; overflow-y: auto;
+      background: #101012; border-top: 1px solid rgba(255,255,255,0.18);
+      border-radius: 22px 22px 0 0; padding: 18px;
+      animation: slideUp 0.28s ease;
+    }
+    @keyframes slideUp { from { transform: translateY(100%); } to { transform: translateY(0); } }
+    .sheet-img { width: 100%; height: 270px; object-fit: cover; border-radius: 14px; margin-bottom: 14px; }
+    .specs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 14px 0; }
+    .spec-item { background: var(--surface-2); padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); }
+    .spec-k { font-size: 10px; color: var(--muted); text-transform: uppercase; }
+    .spec-v { font-size: 12px; color: var(--text); margin-top: 3px; font-weight: 600; }
+
+    /* ================= ПОЛУКРУГЛАЯ ПЛАШКА ВКЛАДОК (КАК В TBM STORE) ================= */
+    nav.dock {
+      position: fixed;
+      bottom: calc(12px + env(safe-area-inset-bottom));
+      left: 50%;
+      transform: translateX(-50%);
+      width: calc(100% - 28px);
+      max-width: 420px;
+      z-index: 900;
+      background: rgba(18, 18, 21, 0.88);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid rgba(255, 255, 255, 0.13);
+      border-radius: 32px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.7);
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      padding: 6px;
+    }
+    .nav-item {
+      position: relative;
+      background: transparent; border: none; border-radius: 26px;
+      color: rgba(255, 255, 255, 0.55);
+      padding: 8px 4px;
+      display: flex; flex-direction: column; align-items: center; gap: 3px;
+      font-size: 10px; font-weight: 600; cursor: pointer; transition: 0.2s ease;
+    }
+    .nav-item.active {
+      background: var(--accent);
+      color: var(--accent-text);
+    }
+    .nav-badge {
+      position: absolute; top: 4px; right: 22%;
+      background: #ff2d55; color: #ffffff;
+      font-size: 9px; font-weight: 700; min-width: 15px; height: 15px;
+      border-radius: 10px; display: none; align-items: center; justify-content: center; padding: 0 4px;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Фоновая корона -->
+  <svg id="bgWatermark" class="bg-watermark" viewBox="0 0 100 84" fill="none">
+    <circle cx="14" cy="24" r="4.5" fill="#ffffff"/><circle cx="31" cy="14" r="4.5" fill="#ffffff"/>
+    <circle cx="50" cy="10" r="5" fill="#ffffff"/><circle cx="69" cy="14" r="4.5" fill="#ffffff"/><circle cx="86" cy="24" r="4.5" fill="#ffffff"/>
+    <path d="M26 62L15 29L33 46L32 19L45 43L50 16L55 43L68 19L67 46L85 29L74 62H26Z" fill="#ffffff"/>
+    <ellipse cx="50" cy="68" rx="24" ry="5.5" stroke="#ffffff" stroke-width="3.2"/>
+  </svg>
+
+  <!-- ================= ЭКРАН ЗАГРУЗКИ (НА ВЕСЬ ЭКРАН) ================= -->
+  <div id="splash" onclick="hideSplash()">
+    <div class="splash-center">
+      <svg class="splash-crown" viewBox="0 0 100 84" fill="none">
+        <circle cx="14" cy="24" r="4.5" fill="url(#platGrad)"/>
+        <circle cx="31" cy="14" r="4.5" fill="url(#platGrad)"/>
+        <circle cx="50" cy="10" r="5" fill="url(#platGrad)"/>
+        <circle cx="69" cy="14" r="4.5" fill="url(#platGrad)"/>
+        <circle cx="86" cy="24" r="4.5" fill="url(#platGrad)"/>
+        <path d="M26 62L15 29L33 46L32 19L45 43L50 16L55 43L68 19L67 46L85 29L74 62H26Z" fill="url(#platGrad)"/>
+        <ellipse cx="50" cy="68" rx="24" ry="5.5" stroke="url(#platGrad)" stroke-width="3.2" fill="#070708"/>
+        <defs>
+          <linearGradient id="platGrad" x1="10" y1="10" x2="90" y2="74" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#8e8e93"/>
+            <stop offset="48%" stop-color="#ffffff"/>
+            <stop offset="100%" stop-color="#71717a"/>
+          </linearGradient>
+        </defs>
+      </svg>
+    </div>
+    <div class="splash-bottom">
+      <div class="splash-bar"><div class="splash-fill"></div></div>
+      <div class="splash-brand">ROYAL MANAGER</div>
+    </div>
+  </div>
+
+  <!-- ================= ШАПКА ================= -->
+  <header>
+    <div class="top-bar">
+      <div class="brand-wrap">
+        <svg width="22" height="19" viewBox="0 0 100 84" fill="none">
+          <circle cx="14" cy="24" r="4.5" fill="#fff"/><circle cx="31" cy="14" r="4.5" fill="#fff"/>
+          <circle cx="50" cy="10" r="5" fill="#fff"/><circle cx="69" cy="14" r="4.5" fill="#fff"/><circle cx="86" cy="24" r="4.5" fill="#fff"/>
+          <path d="M26 62L15 29L33 46L32 19L45 43L50 16L55 43L68 19L67 46L85 29L74 62H26Z" fill="#fff"/>
+          <ellipse cx="50" cy="68" rx="24" ry="5.5" stroke="#fff" stroke-width="3.5"/>
+        </svg>
+        <div class="brand-title">ROYAL MANAGER</div>
+      </div>
+      <div class="prize-pill" id="headerPrizeBadge" onclick="switchTab('roulette', document.getElementById('nav-roulette'))">✦ Привилегии</div>
+    </div>
+
+    <div id="catalogControls">
+      <div class="status-tabs">
+        <button class="status-btn active" onclick="setStatus('in_stock', this)">В наличии</button>
+        <button class="status-btn" onclick="setStatus('on_order', this)">Под заказ</button>
+        <button class="status-btn" onclick="setStatus('sold', this)">SOLD</button>
+      </div>
+
+      <div class="search-row">
+        <input type="text" id="searchInput" class="search-input" placeholder="Поиск модели или бренда..." oninput="renderCatalog()" />
+        <button class="filter-toggle" id="filterToggleBtn" onclick="toggleFilters()">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M4 6h16M7 12h10M10 18h4"/></svg>
+          Фильтры
+        </button>
+      </div>
+
+      <div class="filter-drawer" id="filterDrawer">
+        <div class="filter-label">Сортировка по цене</div>
+        <div class="sort-row">
+          <button class="sort-chip active" onclick="setSort('new', this)">Сначала новые</button>
+          <button class="sort-chip" onclick="setSort('price_asc', this)">Дешевле</button>
+          <button class="sort-chip" onclick="setSort('price_desc', this)">Дороже</button>
+        </div>
+      </div>
+
+      <div class="chips" id="brandChips"></div>
+    </div>
+  </header>
+
+  <!-- ================= ВКЛАДКА 1: КАТАЛОГ ================= -->
+  <main id="tab-catalog" class="section active">
+    <div class="meta-row">
+      <div><span class="live-dot"></span><span id="statusLabel">В наличии</span></div>
+      <div id="itemsCount">Моделей: 0</div>
+    </div>
+    <div class="grid" id="catalogGrid"></div>
+  </main>
+
+  <!-- ================= ВКЛАДКА 2: ЧАСЫ ПРИВИЛЕГИЙ (РУЛЕТКА) ================= -->
+  <section id="tab-roulette" class="section">
+    <div class="roulette-card">
+      <div style="font-size:10px; letter-spacing:2px; color:var(--muted); text-transform:uppercase;">Privé Chronometer</div>
+      <h2 style="font-family:'Cinzel',serif; font-size:24px; margin-top:4px;">Часы Привилегий</h2>
+      <p style="font-size:12px; color:var(--muted); margin-top:6px;">
+        Первый запуск — комплимент бутика. Выигрыш закрепляется за вами на 48 часов.
+      </p>
+
+      <div class="wheel-wrap">
+        <div class="watch-pointer"></div>
+        <div id="wheel">
+          <div class="w-label" style="transform: translate(-50%,-50%) rotate(30deg) translateY(-76px);">Скидка 5%</div>
+          <div class="w-label" style="transform: translate(-50%,-50%) rotate(90deg) translateY(-76px);">Бесплатная<br>почта</div>
+          <div class="w-label" style="transform: translate(-50%,-50%) rotate(150deg) translateY(-76px);">Скидка 10%</div>
+          <div class="w-label" style="transform: translate(-50%,-50%) rotate(210deg) translateY(-76px);">Скидка 5%</div>
+          <div class="w-label" style="transform: translate(-50%,-50%) rotate(270deg) translateY(-76px);">Бесплатная<br>почта</div>
+          <div class="w-label" style="transform: translate(-50%,-50%) rotate(330deg) translateY(-76px);">Скидка 10%</div>
+        </div>
+        <div class="wheel-hub"></div>
+      </div>
+
+      <div style="font-size:12px; color:var(--muted);">Доступно попыток: <strong id="spinsCount" style="color:#fff;">1</strong></div>
+      <button id="spinBtn" class="btn-primary" onclick="spinWheel()">Запустить механизм</button>
+      <button class="btn-secondary" onclick="inviteFriend()">+ Пригласить друга (ещё 1 спин)</button>
+
+      <div id="activePrizeBox" class="timer-box" style="display:none;">
+        <div style="font-size:10px; color:var(--muted); text-transform:uppercase;">Активная привилегия</div>
+        <div id="prizeName" style="font-size:20px; font-weight:700; color:#fff; margin:3px 0;"></div>
+        <div style="font-size:12px; color:var(--muted);">Действует ещё: <strong id="prizeTimer" style="color:#fff;">48:00:00</strong></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= ВКЛАДКА 3: ИЗБРАННОЕ ================= -->
+  <section id="tab-favs" class="section">
+    <h2 style="font-family:'Cinzel',serif; font-size:22px; margin-bottom:14px;">Избранное</h2>
+    <div class="grid" id="favGrid"></div>
+  </section>
+
+  <!-- ================= ВКЛАДКА 4: КАБИНЕТ ================= -->
+  <section id="tab-profile" class="section">
+    <div style="background:var(--surface); border:1px solid var(--border); border-radius:16px; padding:16px;">
+      <div style="font-size:10px; letter-spacing:1.5px; color:var(--muted); text-transform:uppercase;">Личный кабинет</div>
+      <h2 id="userName" style="font-size:22px; margin:4px 0 12px;">Гость Royal Manager</h2>
+      <div class="spec-item" style="margin-bottom:8px;">
+        <div class="spec-k">Персональный консьерж</div>
+        <div class="spec-v">@influence_e • Подбор и доставка</div>
+      </div>
+      <div class="spec-item">
+        <div class="spec-k">Приглашено друзей</div>
+        <div class="spec-v" id="refCount">0 чел.</div>
+      </div>
+      <button class="btn-primary" onclick="contactManager('Здравствуйте! Хочу получить консультацию в Royal Manager.')">Написать @influence_e</button>
+    </div>
+
+    <div style="font-size:11px; letter-spacing:1.2px; color:var(--muted); text-transform:uppercase; margin:18px 0 6px 4px;">Оформление</div>
+    <div class="settings-group">
+      <div class="set-row">
+        <span>Размытие фона</span>
+        <input type="range" id="blurRange" min="0" max="28" value="16" oninput="updateAppearance()">
+      </div>
+      <div class="set-row">
+        <span>Яркость фона</span>
+        <input type="range" id="brightRange" min="0.75" max="1.15" step="0.05" value="1" oninput="updateAppearance()">
+      </div>
+      <div class="set-row">
+        <span>Цвет акцента</span>
+        <div class="accent-dots">
+          <button class="dot-btn active" style="background:#ffffff;" onclick="setAccent('#ffffff','#070708',this)"></button>
+          <button class="dot-btn" style="background:#d4b88c;" onclick="setAccent('#d4b88c','#070708',this)"></button>
+          <button class="dot-btn" style="background:#10b981;" onclick="setAccent('#10b981','#ffffff',this)"></button>
+          <button class="dot-btn" style="background:#6366f1;" onclick="setAccent('#6366f1','#ffffff',this)"></button>
+        </div>
+      </div>
+      <div class="set-row">
+        <span>Корона на фоне</span>
+        <input type="checkbox" id="watermarkToggle" checked onchange="updateAppearance()">
+      </div>
+      <div class="set-row">
+        <div>
+          <div>Спокойный режим</div>
+          <div style="font-size:10px; color:var(--muted);">Без анимаций — быстрее на старых телефонах</div>
+        </div>
+        <input type="checkbox" id="calmToggle" onchange="updateAppearance()">
+      </div>
+      <div class="set-row" style="cursor:pointer; font-weight:600;" onclick="resetAppearance()">
+        <span>Сбросить по умолчанию</span>
+      </div>
+    </div>
+
+    <div class="credits">
+      create by <strong>@v2cry</strong><br>
+      owner <strong>@influence_e</strong>
+    </div>
+  </section>
+
+  <!-- Модальное окно модели -->
+  <div id="productModal" class="modal-bg" onclick="if(event.target===this) closeModal()">
+    <div class="sheet" id="sheetContent"></div>
+  </div>
+
+  <!-- ================= ПОЛУКРУГЛАЯ ПЛАШКА ВКЛАДОК ================= -->
+  <nav class="dock">
+    <button class="nav-item active" onclick="switchTab('catalog', this)">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="7"/><path d="M12 9v3l2 1.5M9 2h6M9 22h6"/></svg>
+      Каталог
+    </button>
+    <button class="nav-item" id="nav-roulette" onclick="switchTab('roulette', this)">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2"/><path d="M12 3v4M12 17v4M3 12h4M17 12h4"/></svg>
+      Рулетка
+    </button>
+    <button class="nav-item" onclick="switchTab('favs', this)">
+      <span class="nav-badge" id="favBadge">0</span>
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 21s-7-4.5-9-9a5.4 5.4 0 0 1 9-5.5A5.4 5.4 0 0 1 21 12c-2 4.5-9 9-9 9z"/></svg>
+      Избранное
+    </button>
+    <button class="nav-item" onclick="switchTab('profile', this)">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 18h18M4 15l2-9 6 5 6-5 2 9H4z"/></svg>
+      Кабинет
+    </button>
+  </nav>
+
+  <script>
+    const tg = window.Telegram?.WebApp;
+    if (tg) {
+      try { tg.ready(); tg.expand(); tg.setHeaderColor('#070708'); tg.setBackgroundColor('#070708'); } catch(e) {}
+    }
+
+    // ГАРАНТИРОВАННОЕ ЗАКРЫТИЕ ЭКРАНА ВХОДА (работает даже при сбое скриптов ниже)
+    function hideSplash() {
+      const sp = document.getElementById('splash');
+      if (sp) sp.classList.add('hide');
+    }
+    setTimeout(hideSplash, 2300);
+
+    const MANAGER = "influence_e";
+    const BOT_USERNAME = "royal_manager_watch_bot";
+
+    // Чистый массив товаров для управления через Telegram-бота
+    const WATCHES = [];
+
+    let state = JSON.parse(localStorage.getItem("rm_state_v7")) || {
+      status: "in_stock",
+      brand: "Все",
+      sort: "new",
+      favs: [],
+      spins: 1,
+      refs: 0,
+      prize: null,
+      prizeExpires: 0,
+      wheelAngle: 0
+    };
+
+    function saveState() {
+      localStorage.setItem("rm_state_v7", JSON.stringify(state));
+      updateFavBadge();
+    }
+
+    if (tg?.initDataUnsafe?.user) {
+      const u = tg.initDataUnsafe.user;
+      document.getElementById("userName").textContent = [u.first_name, u.last_name].filter(Boolean).join(" ");
+    }
+
+    function switchTab(tab, el) {
+      document.querySelectorAll(".section").forEach(s => s.classList.remove("active"));
+      document.getElementById("tab-" + tab).classList.add("active");
+      document.getElementById("catalogControls").style.display = tab === "catalog" ? "block" : "none";
+      if (el) {
+        document.querySelectorAll(".nav-item").forEach(n => n.classList.remove("active"));
+        el.classList.add("active");
+      }
+      if (tab === "favs") renderFavs();
+    }
+
+    function setStatus(st, btn) {
+      state.status = st;
+      document.querySelectorAll(".status-btn").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      const titles = { in_stock: "В наличии", on_order: "Под заказ", sold: "Проданные (SOLD)" };
+      document.getElementById("statusLabel").textContent = titles[st] || "В наличии";
+      renderCatalog();
+    }
+
+    function toggleFilters() {
+      const d = document.getElementById("filterDrawer");
+      const b = document.getElementById("filterToggleBtn");
+      d.classList.toggle("open");
+      b.classList.toggle("active", d.classList.contains("open"));
+    }
+
+    function setSort(sortType, btn) {
+      state.sort = sortType;
+      document.querySelectorAll(".sort-chip").forEach(c => c.classList.remove("active"));
+      btn.classList.add("active");
+      renderCatalog();
+    }
+
+    function renderChips() {
+      const brands = ["Все", ...new Set(WATCHES.map(w => w.brand))];
+      document.getElementById("brandChips").innerHTML = brands.map(b =>
+        `<div class="chip ${state.brand === b ? 'active' : ''}" onclick="selectBrand('${b}')">${b}</div>`
+      ).join("");
+    }
+
+    function selectBrand(b) { state.brand = b; renderChips(); renderCatalog(); }
+
+    function watchCardHTML(w) {
+      const isFav = state.favs.includes(w.id);
+      return `
+        <div class="card" onclick="openWatch(${w.id})">
+          <div class="card-img-wrap">
+            <img class="card-img" src="${w.img}" alt="${w.name}" loading="lazy"/>
+            <div class="badges-left">
+              ${w.isNew && w.status !== 'sold' ? '<span class="badge-new">NEW</span>' : ''}
+              ${w.status === 'sold' ? '<span class="badge-sold">SOLD</span>' : ''}
+            </div>
+            <button class="fav-btn ${isFav ? 'liked' : ''}" onclick="event.stopPropagation(); toggleFav(${w.id})">
+              ${isFav ? '♥' : '♡'}
+            </button>
+          </div>
+          <div class="card-body">
+            <div>
+              <div class="card-brand">${w.brand}</div>
+              <div class="card-title">${w.name}</div>
+            </div>
+            <div><span class="price-tag">${Number(w.price).toLocaleString('ru-RU')} BYN</span></div>
+          </div>
+        </div>`;
+    }
+
+    function renderCatalog() {
+      const q = document.getElementById("searchInput").value.toLowerCase().trim();
+      let list = WATCHES.filter(w =>
+        w.status === state.status &&
+        (state.brand === "Все" || w.brand === state.brand) &&
+        (w.name.toLowerCase().includes(q) || w.brand.toLowerCase().includes(q))
+      );
+      if (state.sort === "price_asc") list.sort((a, b) => a.price - b.price);
+      if (state.sort === "price_desc") list.sort((a, b) => b.price - a.price);
+
+      document.getElementById("itemsCount").textContent = `Моделей: ${list.length}`;
+      document.getElementById("catalogGrid").innerHTML = list.length
+        ? list.map(watchCardHTML).join("")
+        : `<div class="empty-state">
+             <div style="font-family:'Cinzel',serif; font-size:16px; color:#fff; margin-bottom:6px;">Витрина обновляется</div>
+             <div style="font-size:12px; color:var(--muted);">Новые модели скоро появятся или доступны по запросу у @${MANAGER}</div>
+           </div>`;
+    }
+
+    function renderFavs() {
+      const list = WATCHES.filter(w => state.favs.includes(w.id));
+      document.getElementById("favGrid").innerHTML = list.length
+        ? list.map(watchCardHTML).join("")
+        : `<div class="empty-state"><div style="font-size:13px; color:var(--muted);">В избранном пока нет моделей</div></div>`;
+    }
+
+    function toggleFav(id) {
+      const adding = !state.favs.includes(id);
+      state.favs = adding ? [...state.favs, id] : state.favs.filter(x => x !== id);
+      if (adding && tg?.HapticFeedback) tg.HapticFeedback.impactOccurred("light");
+      saveState(); renderCatalog(); renderFavs();
+    }
+
+    function updateFavBadge() {
+      const b = document.getElementById("favBadge");
+      if (state.favs.length > 0) { b.style.display = "flex"; b.textContent = state.favs.length; }
+      else { b.style.display = "none"; }
+    }
+
+    function openWatch(id) {
+      const w = WATCHES.find(x => x.id === id);
+      if (!w) return;
+      const bonus = getActivePrizeText();
+      const msg = `Здравствуйте! Интересуют часы ${w.brand} ${w.name} (${Number(w.price).toLocaleString('ru-RU')} BYN).` +
+        (bonus ? ` Мой активный бонус из рулетки: ${bonus}.` : "");
+
+      document.getElementById("sheetContent").innerHTML = `
+        <img class="sheet-img" src="${w.img}" alt="${w.name}"/>
+        <div class="card-brand">${w.brand}</div>
+        <h2 style="font-size:22px; margin:4px 0;">${w.name}</h2>
+        <div style="font-size:18px; font-weight:700; color:#fff; margin-bottom:10px;">${Number(w.price).toLocaleString('ru-RU')} BYN</div>
+        <p style="font-size:12.5px; color:var(--muted); line-height:1.5;">${w.desc || ''}</p>
+        <div class="specs">
+          <div class="spec-item"><div class="spec-k">Механизм</div><div class="spec-v">${w.mech || 'Механика'}</div></div>
+          <div class="spec-item"><div class="spec-k">Корпус</div><div class="spec-v">${w.case || 'Сталь'}</div></div>
+          <div class="spec-item"><div class="spec-k">Диаметр</div><div class="spec-v">${w.size || '41 мм'}</div></div>
+          <div class="spec-item"><div class="spec-k">Комплект</div><div class="spec-v">${w.kit || 'Полный комплект'}</div></div>
+        </div>
+        ${w.status === 'sold'
+          ? `<button class="btn-secondary" onclick="contactManager('Здравствуйте! Интересует поиск аналогичной модели: ${w.brand} ${w.name}')">Заказать такую же модель</button>`
+          : `<button class="btn-primary" onclick="contactManager('${msg.replace(/'/g, "\'")}')">Оформить через @${MANAGER}</button>`}
+        <button class="btn-secondary" onclick="closeModal()">Закрыть</button>
+      `;
+      document.getElementById("productModal").classList.add("open");
+    }
+
+    function closeModal() { document.getElementById("productModal").classList.remove("open"); }
+
+    function contactManager(text) {
+      const url = `https://t.me/${MANAGER}?text=${encodeURIComponent(text)}`;
+      if (tg) tg.openTelegramLink(url); else window.open(url, "_blank");
+    }
+
+    // ================= ЗВУК ЧАСОВОГО БАЛАНСИРА + СИНХРОННОЕ ВРАЩЕНИЕ =================
+    let audioCtx = null;
+    function playWatchTick() {
+      try {
+        if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+        const now = audioCtx.currentTime;
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(1150, now);
+        osc.frequency.exponentialRampToValueAtTime(320, now + 0.028);
+        gain.gain.setValueAtTime(0.14, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.032);
+        osc.connect(gain); gain.connect(audioCtx.destination);
+        osc.start(now); osc.stop(now + 0.035);
+      } catch(e) {}
+    }
+
+    function playWinChime() {
+      try {
+        if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const now = audioCtx.currentTime;
+        [880, 1318.5].forEach((freq, idx) => {
+          const osc = audioCtx.createOscillator();
+          const gain = audioCtx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(freq, now + idx * 0.14);
+          gain.gain.setValueAtTime(0.16, now + idx * 0.14);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.14 + 0.55);
+          osc.connect(gain); gain.connect(audioCtx.destination);
+          osc.start(now + idx * 0.14); osc.stop(now + idx * 0.14 + 0.6);
+        });
+      } catch(e) {}
+    }
+
+    const PRIZES = [
+      { label: "Скидка 5%", angle: 330 },
+      { label: "Бесплатная почта", angle: 270 },
+      { label: "Скидка 10%", angle: 210 }
+    ];
+
+    let isSpinning = false;
+    function spinWheel() {
+      if (state.spins <= 0 || isSpinning) return;
+      isSpinning = true;
+      state.spins -= 1;
+      document.getElementById("spinBtn").disabled = true;
+      document.getElementById("spinsCount").textContent = state.spins;
+
+      const win = PRIZES[Math.floor(Math.random() * PRIZES.length)];
+      const startAngle = state.wheelAngle;
+      const targetAngle = startAngle - (startAngle % 360) + 360 * 10 + win.angle;
+      const duration = 8600;
+      const startTime = performance.now();
+      const wheelEl = document.getElementById("wheel");
+      let lastSector = Math.floor(startAngle / 60);
+
+      function animateWheel(now) {
+        const elapsed = now - startTime;
+        const t = Math.min(1, elapsed / duration);
+        // Плавная кривая замедления часового маховика
+        const ease = 1 - Math.pow(1 - t, 4.2);
+        const currentAngle = startAngle + (targetAngle - startAngle) * ease;
+        wheelEl.style.transform = `rotate(${currentAngle}deg)`;
+
+        const currentSector = Math.floor(currentAngle / 60);
+        if (currentSector !== lastSector) {
+          lastSector = currentSector;
+          playWatchTick();
+          if (tg?.HapticFeedback) tg.HapticFeedback.selectionChanged();
+        }
+
+        if (t < 1) {
+          requestAnimationFrame(animateWheel);
+        } else {
+          state.wheelAngle = targetAngle;
+          state.prize = win.label;
+          state.prizeExpires = Date.now() + 48 * 60 * 60 * 1000;
+          isSpinning = false;
+          saveState();
+          updateRouletteUI();
+          playWinChime();
+          if (tg?.HapticFeedback) tg.HapticFeedback.notificationOccurred("success");
+        }
+      }
+      requestAnimationFrame(animateWheel);
+    }
+
+    function inviteFriend() {
+      const userId = tg?.initDataUnsafe?.user?.id || "guest";
+      const refLink = `https://t.me/${BOT_USERNAME}?startapp=ref_${userId}`;
+      const shareText = "Закрытый часовой бутик Royal Manager — запусти Часы Привилегий и забери бонус:";
+      const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(refLink)}&text=${encodeURIComponent(shareText)}`;
+      state.refs += 1;
+      state.spins += 1;
+      saveState();
+      updateRouletteUI();
+      if (tg) tg.openTelegramLink(shareUrl); else window.open(shareUrl, "_blank");
+    }
+
+    function getActivePrizeText() {
+      if (!state.prize || Date.now() > state.prizeExpires) return null;
+      return state.prize;
+    }
+
+    function updateRouletteUI() {
+      document.getElementById("spinsCount").textContent = state.spins;
+      document.getElementById("refCount").textContent = state.refs + " чел.";
+      document.getElementById("spinBtn").disabled = state.spins <= 0 || isSpinning;
+      updateTimer();
+    }
+
+    function updateTimer() {
+      const active = getActivePrizeText();
+      const box = document.getElementById("activePrizeBox");
+      const badge = document.getElementById("headerPrizeBadge");
+      if (!active) {
+        box.style.display = "none";
+        badge.textContent = "✦ Привилегии";
+        return;
+      }
+      const diff = Math.max(0, state.prizeExpires - Date.now());
+      const h = String(Math.floor(diff / 3600000)).padStart(2, "0");
+      const m = String(Math.floor((diff % 3600000) / 60000)).padStart(2, "0");
+      const s = String(Math.floor((diff % 60000) / 1000)).padStart(2, "0");
+      box.style.display = "block";
+      document.getElementById("prizeName").textContent = active;
+      document.getElementById("prizeTimer").textContent = `${h}:${m}:${s}`;
+      badge.textContent = `✦ ${active} (${h}:${m})`;
+    }
+
+    // ================= НАСТРОЙКИ ОФОРМЛЕНИЯ =================
+    function updateAppearance() {
+      const blur = document.getElementById("blurRange").value;
+      const bright = document.getElementById("brightRange").value;
+      const wm = document.getElementById("watermarkToggle").checked;
+      const calm = document.getElementById("calmToggle").checked;
+      document.documentElement.style.setProperty("--bg-blur", blur + "px");
+      document.documentElement.style.setProperty("--bg-bright", bright);
+      document.getElementById("bgWatermark").style.display = wm ? "block" : "none";
+      document.body.classList.toggle("no-anim", calm);
+    }
+
+    function setAccent(bgCol, txtCol, btn) {
+      document.documentElement.style.setProperty("--accent", bgCol);
+      document.documentElement.style.setProperty("--accent-text", txtCol);
+      document.querySelectorAll(".dot-btn").forEach(d => d.classList.remove("active"));
+      btn.classList.add("active");
+    }
+
+    function resetAppearance() {
+      document.getElementById("blurRange").value = 16;
+      document.getElementById("brightRange").value = 1;
+      document.getElementById("watermarkToggle").checked = true;
+      document.getElementById("calmToggle").checked = false;
+      setAccent("#ffffff", "#070708", document.querySelector(".dot-btn"));
+      updateAppearance();
+    }
+
+    renderChips();
+    renderCatalog();
+    updateFavBadge();
+    updateRouletteUI();
+    setInterval(updateTimer, 1000);
+  </script>
+</body>
+</html>
