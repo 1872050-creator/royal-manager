@@ -34,6 +34,11 @@ gh_lock = threading.Lock()
 
 
 class HealthHandler(BaseHTTPRequestHandler):
+        def do_HEAD(self):
+        self.send_response(200)
+        self.end_headers()
+
+
     def do_GET(self):
         if self.path in ("/", "/index.html"):
             try:
