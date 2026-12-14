@@ -3,340 +3,509 @@ import re
 import json
 import time
 import base64
+import logging
 import threading
-from http.server import HTTPServer, BaseHTTPRequestHandler
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import requests
 import telebot
 from telebot import types
 
-# ================= НАСТРОЙКИ (заполняются через переменные окружения Render или здесь) =================
-BOT_TOKEN = os.environ.get("BOT_TOKEN", "ВСТАВЬТЕ_ТОКЕН_БОТА")
-GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "ВСТАВЬТЕ_ТОКЕН_GITHUB")
-GITHUB_REPO = os.environ.get("GITHUB_REPO", "1872050-creator/royal-manager")
-WEBAPP_URL = os.environ.get("WEBAPP_URL", "https://royal-manager.onrender.com")
+logging.basicConfig(level=logging.INFO, format='%(asctime)s [%(levelname)s] %(message)s')
 
-# Список ID администраторов (узнать свой ID можно у @userinfobot). Если пусто — доступ открыт всем до настройки.
-ADMIN_IDS_RAW = os.environ.get("ADMIN_IDS", "")
-ADMIN_IDS = [int(x.strip()) for x in ADMIN_IDS_RAW.split(",") if x.strip().isdigit()]
+BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
+GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "").strip()
+GITHUB_REPO = os.environ.get("GITHUB_REPO", "1872050-creator/royal-manager").strip()
+WEBAPP_URL = os.environ.get("WEBAPP_URL", "https://royal-manager.onrender.com").strip()
+ADMIN_IDS_RAW = os.environ.get("ADMIN_IDS", "").strip()
 
-bot = telebot.TeleBot(BOT_TOKEN, parse_mode="HTML")
-user_drafts = {}
+ADMIN_IDS = set()
+for part in re.split(r'[,\s]+', ADMIN_IDS_RAW):
+    if part.isdigit():
+        ADMIN_IDS.add(int(part))
 
-# ================= ВЕБ-СЕРВЕР ДЛЯ RENDER (раздаёт index.html и отвечает на пинги) =================
-class StoreHandler(BaseHTTPRequestHandler):
+bot = telebot.TeleBot(BOT_TOKEN, parse_mode="HTML", threaded=True)
+
+# Состояния пользователей
+user_states = {}
+state_lock = threading.Lock()
+
+# Очередь задач на сохранение в GitHub, чтобы не блокировать ответы бота
+gh_lock = threading.Lock()
+
+
+class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path == "/" or self.path.startswith("/index.html"):
+        if self.path in ("/", "/index.html"):
             try:
                 with open("index.html", "rb") as f:
                     content = f.read()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
+                self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
                 self.end_headers()
                 self.wfile.write(content)
+                return
             except Exception as e:
-                self.send_response(500)
-                self.end_headers()
-                self.wfile.write(str(e).encode("utf-8"))
-        elif self.path.startswith("/images/"):
-            rel_path = self.path.lstrip("/")
-            if os.path.exists(rel_path):
-                self.send_response(200)
-                self.send_header("Content-Type", "image/jpeg")
-                self.end_headers()
-                with open(rel_path, "rb") as f:
-                    self.wfile.write(f.read())
-            else:
-                self.send_response(404)
-                self.end_headers()
-        else:
-            self.send_response(200)
-            self.end_headers()
-            self.wfile.write(b"OK")
+                logging.error(f"Error serving index.html: {e}")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.end_headers()
+        self.wfile.write(b"OK")
 
     def log_message(self, format, *args):
         return
 
+
 def run_web_server():
     port = int(os.environ.get("PORT", 10000))
-    server = HTTPServer(("0.0.0.0", port), StoreHandler)
+    server = HTTPServer(("0.0.0.0", port), HealthHandler)
+    logging.info(f"HTTP server started on port {port}")
     server.serve_forever()
 
-# ================= РАБОТА С GITHUB API (автосохранение фото и index.html) =================
+
+def is_admin(user_id: int) -> bool:
+    if not ADMIN_IDS:
+        return True
+    return user_id in ADMIN_IDS
+
+
+def main_keyboard(user_id: int):
+    kb = types.ReplyKeyboardMarkup(resize_keyboard=True)
+    if WEBAPP_URL:
+        kb.add(types.KeyboardButton("⌚ Открыть бутик Royal Time", web_app=types.WebAppInfo(url=WEBAPP_URL)))
+    if is_admin(user_id):
+        kb.add(types.KeyboardButton("➕ Добавить часы"), types.KeyboardButton("📋 Управление каталогом"))
+        kb.add(types.KeyboardButton("🆔 Мой Telegram ID"))
+    return kb
+
+
+def cancel_keyboard():
+    kb = types.ReplyKeyboardMarkup(resize_keyboard=True)
+    kb.add(types.KeyboardButton("❌ Отмена"))
+    return kb
+
+
 def gh_headers():
     return {
         "Authorization": f"token {GITHUB_TOKEN}",
         "Accept": "application/vnd.github.v3+json"
     }
 
-def gh_upload_file(repo_path, content_bytes, message):
-    url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/{repo_path}"
-    r = requests.get(url, headers=gh_headers(), timeout=15)
-    sha = r.json().get("sha") if r.status_code == 200 else None
+
+def upload_photo_to_github(file_bytes: bytes, filename: str) -> str:
+    path = f"images/{filename}"
+    url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/{path}"
+    b64_content = base64.b64encode(file_bytes).decode("utf-8")
+
+    sha = None
+    r_get = requests.get(url, headers=gh_headers(), timeout=15)
+    if r_get.status_code == 200:
+        sha = r_get.json().get("sha")
 
     payload = {
-        "message": message,
-        "content": base64.b64encode(content_bytes).decode("utf-8")
+        "message": f"Add watch photo {filename}",
+        "content": b64_content
     }
     if sha:
         payload["sha"] = sha
 
-    res = requests.put(url, headers=gh_headers(), json=payload, timeout=20)
-    return res.status_code in (200, 201)
+    r_put = requests.put(url, headers=gh_headers(), json=payload, timeout=25)
+    if r_put.status_code not in (200, 201):
+        raise RuntimeError(f"GitHub image upload failed ({r_put.status_code}): {r_put.text[:200]}")
 
-def get_watches_from_html():
-    with open("index.html", "r", encoding="utf-8") as f:
-        html = f.read()
-    m = re.search(r"const WATCHES\s*=\s*(\[[\s\S]*?\]);", html)
+    return f"https://raw.githubusercontent.com/{GITHUB_REPO}/main/{path}"
+
+
+def get_watches_from_github():
+    url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/index.html"
+    r = requests.get(url, headers=gh_headers(), timeout=15)
+    if r.status_code != 200:
+        raise RuntimeError(f"GitHub get index.html failed ({r.status_code}): {r.text[:200]}")
+    data = r.json()
+    sha = data["sha"]
+    html_text = base64.b64decode(data["content"]).decode("utf-8")
+
+    m = re.search(r'(const\s+WATCHES\s*=\s*)(\[.*?\])(\s*;)', html_text, flags=re.DOTALL)
     if not m:
-        return [], html
-    try:
-        watches = json.loads(m.group(1))
-    except Exception:
-        watches = []
-    return watches, html
+        raise RuntimeError("Не найден массив const WATCHES = [...] в index.html")
 
-def save_watches_everywhere(watches, commit_msg="Update catalog via Telegram Bot"):
-    with open("index.html", "r", encoding="utf-8") as f:
-        html = f.read()
-    watches_json = json.dumps(watches, ensure_ascii=False, indent=2)
-    new_html, count = re.subn(
-        r"const WATCHES\s*=\s*\[[\s\S]*?\];",
-        f"const WATCHES = {watches_json};",
-        html,
-        count=1
+    watches_list = json.loads(m.group(2))
+    return html_text, sha, watches_list, m
+
+
+def save_watches_to_github(html_text: str, sha: str, watches_list: list, match_obj, commit_msg: str):
+    new_json = json.dumps(watches_list, ensure_ascii=False, indent=2)
+    updated_html = (
+        html_text[:match_obj.start()]
+        + match_obj.group(1)
+        + new_json
+        + match_obj.group(3)
+        + html_text[match_obj.end():]
     )
-    if count == 0:
-        return False
 
-    with open("index.html", "w", encoding="utf-8") as f:
-        f.write(new_html)
+    url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/index.html"
+    payload = {
+        "message": commit_msg,
+        "content": base64.b64encode(updated_html.encode("utf-8")).decode("utf-8"),
+        "sha": sha
+    }
+    r_put = requests.put(url, headers=gh_headers(), json=payload, timeout=25)
+    if r_put.status_code not in (200, 201):
+        raise RuntimeError(f"GitHub update index.html failed ({r_put.status_code}): {r_put.text[:200]}")
 
-    if GITHUB_TOKEN and not GITHUB_TOKEN.startswith("ВСТАВЬТЕ"):
-        return gh_upload_file("index.html", new_html.encode("utf-8"), commit_msg)
-    return True
+    # Обновляем локальный index.html сразу, чтобы HTTP-сервер отдавал свежую версию без ожидания редеплоя
+    try:
+        with open("index.html", "w", encoding="utf-8") as f:
+            f.write(updated_html)
+    except Exception as e:
+        logging.warning(f"Local index.html write warning: {e}")
 
-# ================= ПРОВЕРКА ДОСТУПА И КЛАВИАТУРЫ =================
-def is_admin(uid):
-    return (not ADMIN_IDS) or (uid in ADMIN_IDS)
 
-def main_menu_kb(uid):
-    kb = types.ReplyKeyboardMarkup(resize_keyboard=True)
-    if WEBAPP_URL.startswith("https://"):
-        kb.add(types.KeyboardButton("⌚ Открыть бутик Royal Manager", web_app=types.WebAppInfo(url=WEBAPP_URL)))
-    if is_admin(uid):
-        kb.row("➕ Добавить часы", "📋 Управление каталогом")
-        kb.row("🆔 Мой Telegram ID")
-    return kb
-
-# ================= КОМАНДЫ И ОБРАБОТЧИКИ =================
-@bot.message_handler(commands=["start"])
+@bot.message_handler(commands=["start", "help"])
 def cmd_start(message):
     uid = message.from_user.id
-    user_drafts.pop(uid, None)
-    text = (
-        "👑 <b>ROYAL MANAGER — Haute Horlogerie</b>\n\n"
-        "Добро пожаловать в официальный бутик эксклюзивных часов.\n"
-        "Нажмите кнопку ниже, чтобы открыть витрину или покрутить <b>Часы Привилегий</b>."
-    )
-    if is_admin(uid):
-        text += "\n\n🔑 <i>Режим администратора активен.</i>"
-    bot.send_message(message.chat.id, text, reply_markup=main_menu_kb(uid))
+    with state_lock:
+        user_states.pop(uid, None)
 
-@bot.message_handler(func=lambda m: m.text == "🆔 Мой Telegram ID")
-def cmd_my_id(message):
-    bot.send_message(message.chat.id, f"Ваш Telegram ID: <code>{message.from_user.id}</code>")
+    if is_admin(uid):
+        text = (
+            "⌚ <b>Royal Time — Панель управления</b>\n\n"
+            "Добро пожаловать! Используйте меню ниже для добавления новых моделей с плашкой <b>NEW</b> "
+            "или управления текущим каталогом."
+        )
+    else:
+        text = (
+            "⌚ <b>Добро пожаловать в бутик Royal Time</b>\n\n"
+            "Нажмите кнопку ниже, чтобы открыть каталог эксклюзивных часов и испытать удачу в Часах Привилегий."
+        )
+    bot.send_message(message.chat.id, text, reply_markup=main_keyboard(uid))
+
 
 @bot.message_handler(func=lambda m: m.text == "❌ Отмена")
 def cmd_cancel(message):
-    user_drafts.pop(message.from_user.id, None)
-    bot.send_message(message.chat.id, "Действие отменено.", reply_markup=main_menu_kb(message.from_user.id))
-
-# --- ДОБАВЛЕНИЕ НОВЫХ ЧАСОВ ---
-@bot.message_handler(func=lambda m: m.text == "➕ Добавить часы" and is_admin(m.from_user.id))
-def add_watch_start(message):
     uid = message.from_user.id
-    user_drafts[uid] = {"step": "photo"}
-    kb = types.ReplyKeyboardMarkup(resize_keyboard=True)
-    kb.add("❌ Отмена")
-    bot.send_message(message.chat.id, "📸 <b>Шаг 1 из 6:</b> Отправьте фотографию часов.", reply_markup=kb)
+    with state_lock:
+        user_states.pop(uid, None)
+    bot.send_message(message.chat.id, "Действие отменено.", reply_markup=main_keyboard(uid))
 
-@bot.message_handler(content_types=["photo"], func=lambda m: user_drafts.get(m.from_user.id, {}).get("step") == "photo")
-def add_watch_photo(message):
-    uid = message.from_user.id
-    file_id = message.photo[-1].file_id
-    file_info = bot.get_file(file_id)
-    downloaded = bot.download_file(file_info.file_path)
 
-    os.makedirs("images", exist_ok=True)
-    filename = f"watch_{int(time.time())}.jpg"
-    local_path = f"images/{filename}"
-    with open(local_path, "wb") as f:
-        f.write(downloaded)
-
-    if GITHUB_TOKEN and not GITHUB_TOKEN.startswith("ВСТАВЬТЕ"):
-        gh_upload_file(local_path, downloaded, f"Upload {filename}")
-
-    user_drafts[uid]["img"] = local_path
-    user_drafts[uid]["step"] = "brand"
-
-    kb = types.ReplyKeyboardMarkup(resize_keyboard=True)
-    kb.row("Rolex", "Patek Philippe", "Audemars Piguet")
-    kb.row("Cartier", "Omega", "Vacheron Constantin")
-    kb.add("❌ Отмена")
-    bot.send_message(message.chat.id, "🏛 <b>Шаг 2 из 6:</b> Выберите бренд или напишите свой:", reply_markup=kb)
-
-@bot.message_handler(func=lambda m: user_drafts.get(m.from_user.id, {}).get("step") == "brand")
-def add_watch_brand(message):
-    uid = message.from_user.id
-    user_drafts[uid]["brand"] = message.text.strip()
-    user_drafts[uid]["step"] = "name"
-    kb = types.ReplyKeyboardMarkup(resize_keyboard=True)
-    kb.add("❌ Отмена")
-    bot.send_message(message.chat.id, "⌚ <b>Шаг 3 из 6:</b> Введите название модели (например: <code>Datejust 41 Wimbledon</code>):", reply_markup=kb)
-
-@bot.message_handler(func=lambda m: user_drafts.get(m.from_user.id, {}).get("step") == "name")
-def add_watch_name(message):
-    uid = message.from_user.id
-    user_drafts[uid]["name"] = message.text.strip()
-    user_drafts[uid]["step"] = "price"
-    bot.send_message(message.chat.id, "💰 <b>Шаг 4 из 6:</b> Введите цену в BYN (только цифры, например: <code>1450</code>):")
-
-@bot.message_handler(func=lambda m: user_drafts.get(m.from_user.id, {}).get("step") == "price")
-def add_watch_price(message):
-    uid = message.from_user.id
-    digits = re.sub(r"[^\d]", "", message.text)
-    if not digits:
-        bot.send_message(message.chat.id, "Пожалуйста, введите цену цифрами (например: <code>1200</code>).")
-        return
-    user_drafts[uid]["price"] = int(digits)
-    user_drafts[uid]["step"] = "specs"
+@bot.message_handler(func=lambda m: m.text == "🆔 Мой Telegram ID")
+def cmd_my_id(message):
     bot.send_message(
         message.chat.id,
-        "⚙️ <b>Шаг 5 из 6:</b> Введите краткие характеристики (например: <code>41 мм • Автоподзавод • Сапфир</code>):"
+        f"Ваш Telegram ID: <code>{message.from_user.id}</code>",
+        reply_markup=main_keyboard(message.from_user.id)
     )
 
-@bot.message_handler(func=lambda m: user_drafts.get(m.from_user.id, {}).get("step") == "specs")
-def add_watch_specs(message):
+
+@bot.message_handler(func=lambda m: m.text == "➕ Добавить часы")
+def add_watch_start(message):
     uid = message.from_user.id
-    user_drafts[uid]["specs"] = message.text.strip()
-    user_drafts[uid]["step"] = "status"
-    kb = types.ReplyKeyboardMarkup(resize_keyboard=True)
-    kb.row("✅ В наличии", "⏳ Под заказ")
-    kb.add("❌ Отмена")
-    bot.send_message(message.chat.id, "📦 <b>Шаг 6 из 6:</b> Выберите статус модели:", reply_markup=kb)
+    if not is_admin(uid):
+        return
+    with state_lock:
+        user_states[uid] = {"step": "photo", "data": {}}
+    bot.send_message(
+        message.chat.id,
+        "📸 <b>Шаг 1 из 6:</b> Отправьте <b>фотографию</b> часов (как фото, не файлом):",
+        reply_markup=cancel_keyboard()
+    )
 
-@bot.message_handler(func=lambda m: user_drafts.get(m.from_user.id, {}).get("step") == "status")
-def add_watch_finish(message):
+
+@bot.message_handler(content_types=["photo"])
+def handle_photo(message):
     uid = message.from_user.id
-    status = "on_order" if "заказ" in message.text.lower() else "in_stock"
-    draft = user_drafts.pop(uid)
+    if not is_admin(uid):
+        return
+    with state_lock:
+        st = user_states.get(uid)
+        if not st or st.get("step") != "photo":
+            return
+        file_id = message.photo[-1].file_id
+        st["data"]["file_id"] = file_id
+        st["step"] = "brand"
 
-    bot.send_message(message.chat.id, "⏳ Публикую часы в бутик...", reply_markup=main_menu_kb(uid))
+    kb = types.ReplyKeyboardMarkup(resize_keyboard=True, row_width=2)
+    kb.add(
+        types.KeyboardButton("Rolex"),
+        types.KeyboardButton("Patek Philippe"),
+        types.KeyboardButton("Audemars Piguet"),
+        types.KeyboardButton("Cartier"),
+        types.KeyboardButton("Omega"),
+        types.KeyboardButton("❌ Отмена")
+    )
+    bot.send_message(
+        message.chat.id,
+        "🏛 <b>Шаг 2 из 6:</b> Выберите бренд или напишите свой:",
+        reply_markup=kb
+    )
 
-    watches, _ = get_watches_from_html()
-    new_id = max([w.get("id", 0) for w in watches], default=0) + 1
-    new_watch = {
-        "id": new_id,
-        "brand": draft["brand"],
-        "name": draft["name"],
-        "price": draft["price"],
-        "status": status,
-        "isNew": True,
-        "specs": draft["specs"],
-        "desc": f"Модель {draft['brand']} {draft['name']}. Полный комплект, проверка перед передачей.",
-        "img": draft["img"]
-    }
-    watches.insert(0, new_watch)
-    ok = save_watches_everywhere(watches, f"Add watch: {draft['brand']} {draft['name']}")
-    if ok:
-        bot.send_message(
-            message.chat.id,
-            f"✅ <b>Часы опубликованы с плашкой NEW!</b>\n\n"
-            f"<b>{new_watch['brand']} {new_watch['name']}</b>\n"
-            f"Цена: <b>{new_watch['price']} BYN</b>\n"
-            f"Статус: {'В наличии' if status == 'in_stock' else 'Под заказ'}"
-        )
-    else:
-        bot.send_message(message.chat.id, "⚠️ Ошибка сохранения. Проверьте GITHUB_TOKEN и GITHUB_REPO.")
 
-# --- УПРАВЛЕНИЕ КАТАЛОГОМ (SOLD / NEW / УДАЛИТЬ) ---
-@bot.message_handler(func=lambda m: m.text == "📋 Управление каталогом" and is_admin(m.from_user.id))
+@bot.message_handler(func=lambda m: m.text == "📋 Управление каталогом")
 def manage_catalog(message):
-    watches, _ = get_watches_from_html()
-    if not watches:
-        bot.send_message(message.chat.id, "Каталог пока пуст. Нажмите «➕ Добавить часы».")
+    uid = message.from_user.id
+    if not is_admin(uid):
+        return
+    wait_msg = bot.send_message(message.chat.id, "⏳ Загружаю каталог...")
+    try:
+        with gh_lock:
+            _, _, watches, _ = get_watches_from_github()
+        if not watches:
+            bot.edit_message_text("Каталог пока пуст.", message.chat.id, wait_msg.message_id)
+            return
+
+        bot.delete_message(message.chat.id, wait_msg.message_id)
+        for w in watches[-15:]:
+            wid = w.get("id")
+            title = f"{w.get('brand', '')} {w.get('model', w.get('name', ''))}".strip()
+            price = w.get("price", "")
+            status = w.get("status", "stock")
+            is_new = w.get("isNew", False)
+            st_label = "✅ В наличии" if status == "stock" else ("⏳ Под заказ" if status == "order" else "🔴 SOLD")
+            new_label = " | 🆕 NEW" if is_new else ""
+
+            ikb = types.InlineKeyboardMarkup(row_width=2)
+            ikb.add(
+                types.InlineKeyboardButton("✅ В наличии", callback_data=f"st_stock_{wid}"),
+                types.InlineKeyboardButton("⏳ Под заказ", callback_data=f"st_order_{wid}"),
+                types.InlineKeyboardButton("🔴 В SOLD", callback_data=f"st_sold_{wid}"),
+                types.InlineKeyboardButton("🆕 Вкл/Выкл NEW", callback_data=f"tg_new_{wid}"),
+                types.InlineKeyboardButton("🗑 Удалить", callback_data=f"del_{wid}")
+            )
+            bot.send_message(
+                message.chat.id,
+                f"⌚ <b>{title}</b>\n💰 {price} BYN\nСтатус: {st_label}{new_label}",
+                reply_markup=ikb
+            )
+    except Exception as e:
+        logging.error(f"Manage catalog error: {e}")
+        bot.edit_message_text(f"⚠️ Ошибка загрузки каталога: {e}", message.chat.id, wait_msg.message_id)
+
+
+@bot.callback_query_handler(func=lambda c: True)
+def handle_callbacks(call):
+    uid = call.from_user.id
+    if not is_admin(uid):
+        bot.answer_callback_query(call.id, "Нет доступа", show_alert=True)
         return
 
-    for w in watches[:20]:
-        st_map = {"in_stock": "✅ В наличии", "on_order": "⏳ Под заказ", "sold": "🔒 SOLD"}
-        st_label = st_map.get(w.get("status"), "В наличии")
-        new_label = " | 🏷 NEW" if w.get("isNew") else ""
+    data = call.data
+    bot.answer_callback_query(call.id, "Обновляю...")
 
-        kb = types.InlineKeyboardMarkup()
-        kb.row(
-            types.InlineKeyboardButton("✅ В наличии", callback_data=f"st_{w['id']}_in_stock"),
-            types.InlineKeyboardButton("⏳ Под заказ", callback_data=f"st_{w['id']}_on_order"),
-            types.InlineKeyboardButton("🔒 В SOLD", callback_data=f"st_{w['id']}_sold")
-        )
-        kb.row(
-            types.InlineKeyboardButton("🏷 Убрать/Дать NEW", callback_data=f"new_{w['id']}"),
-            types.InlineKeyboardButton("🗑 Удалить", callback_data=f"del_{w['id']}")
-        )
+    def worker():
+        try:
+            with gh_lock:
+                html_text, sha, watches, m = get_watches_from_github()
+                target = None
+                idx = -1
+                for i, w in enumerate(watches):
+                    if str(w.get("id")) == data.split("_")[-1]:
+                        target = w
+                        idx = i
+                        break
+
+                if target is None:
+                    bot.send_message(call.message.chat.id, "⚠️ Модель не найдена (возможно, уже удалена).")
+                    return
+
+                title = f"{target.get('brand', '')} {target.get('model', target.get('name', ''))}".strip()
+
+                if data.startswith("st_stock_"):
+                    target["status"] = "stock"
+                    msg = f"✅ <b>{title}</b> переведены в статус «В наличии»."
+                elif data.startswith("st_order_"):
+                    target["status"] = "order"
+                    msg = f"⏳ <b>{title}</b> переведены в статус «Под заказ»."
+                elif data.startswith("st_sold_"):
+                    target["status"] = "sold"
+                    target["isNew"] = False
+                    msg = f"🔴 <b>{title}</b> переведены в архив <b>SOLD</b>."
+                elif data.startswith("tg_new_"):
+                    target["isNew"] = not bool(target.get("isNew", False))
+                    msg = f"🆕 Плашка NEW для <b>{title}</b>: {'ВКЛ' if target['isNew'] else 'ВЫКЛ'}."
+                elif data.startswith("del_"):
+                    watches.pop(idx)
+                    msg = f"🗑 Модель <b>{title}</b> удалена из каталога."
+                else:
+                    return
+
+                save_watches_to_github(html_text, sha, watches, m, f"Update watch {title}")
+                bot.send_message(call.message.chat.id, msg, reply_markup=main_keyboard(uid))
+        except Exception as e:
+            logging.error(f"Callback error: {e}")
+            bot.send_message(call.message.chat.id, f"⚠️ Ошибка обновления: {e}", reply_markup=main_keyboard(uid))
+
+    threading.Thread(target=worker, daemon=True).start()
+
+
+def publish_watch_async(chat_id: int, uid: int, item_data: dict):
+    try:
+        file_info = bot.get_file(item_data["file_id"])
+        file_bytes = bot.download_file(file_info.file_path)
+
+        watch_id = int(time.time() * 1000)
+        filename = f"watch_{watch_id}.jpg"
+
+        with gh_lock:
+            img_url = upload_photo_to_github(file_bytes, filename)
+            html_text, sha, watches, m = get_watches_from_github()
+
+            new_watch = {
+                "id": watch_id,
+                "brand": item_data["brand"],
+                "model": item_data["model"],
+                "name": f"{item_data['brand']} {item_data['model']}".strip(),
+                "price": item_data["price"],
+                "specs": item_data["specs"],
+                "desc": item_data["specs"],
+                "status": item_data["status"],
+                "isNew": True,
+                "img": img_url,
+                "image": img_url
+            }
+            watches.insert(0, new_watch)
+            save_watches_to_github(
+                html_text,
+                sha,
+                watches,
+                m,
+                f"Add watch {new_watch['name']}"
+            )
+
+        status_ru = "В наличии" if item_data["status"] == "stock" else "Под заказ"
         bot.send_message(
-            message.chat.id,
-            f"<b>{w['brand']} {w['name']}</b>\n"
-            f"Цена: <b>{w['price']} BYN</b> | {st_label}{new_label}",
-            reply_markup=kb
+            chat_id,
+            f"✅ <b>Часы опубликованы с плашкой NEW!</b>\n\n"
+            f"⌚ <b>{item_data['brand']} {item_data['model']}</b>\n"
+            f"💰 Цена: <b>{item_data['price']} BYN</b>\n"
+            f"📦 Статус: <b>{status_ru}</b>\n\n"
+            f"<i>Карточка появится на витрине в течение 30–45 секунд.</i>",
+            reply_markup=main_keyboard(uid)
+        )
+    except Exception as e:
+        logging.exception("Publish watch failed")
+        bot.send_message(
+            chat_id,
+            f"⚠️ <b>Не удалось сохранить часы на GitHub:</b>\n<code>{e}</code>\n\n"
+            f"Проверьте переменные <code>GITHUB_TOKEN</code> и <code>GITHUB_REPO</code> на Render.",
+            reply_markup=main_keyboard(uid)
         )
 
-@bot.callback_query_handler(func=lambda c: c.data.startswith(("st_", "new_", "del_")))
-def catalog_callback(call):
-    if not is_admin(call.from_user.id):
-        bot.answer_callback_query(call.id, "Нет доступа")
+
+@bot.message_handler(content_types=["text"])
+def handle_steps(message):
+    uid = message.from_user.id
+    if not is_admin(uid):
         return
 
-    parts = call.data.split("_")
-    action = parts[0]
-    wid = int(parts[1])
-    watches, _ = get_watches_from_html()
-    target = next((w for w in watches if w.get("id") == wid), None)
-
-    if not target:
-        bot.answer_callback_query(call.id, "Модель уже удалена")
+    text = (message.text or "").strip()
+    if not text:
         return
 
-    if action == "st":
-        new_status = "_".join(parts[2:])
-        target["status"] = new_status
-        if new_status == "sold":
-            target["isNew"] = False
-        save_watches_everywhere(watches, f"Set status {new_status} for #{wid}")
-        bot.answer_callback_query(call.id, "Статус обновлён!")
-        bot.edit_message_text(
-            f"<b>{target['brand']} {target['name']}</b>\nСтатус обновлён: <b>{new_status}</b>",
-            call.message.chat.id,
-            call.message.message_id
-        )
-    elif action == "new":
-        target["isNew"] = not target.get("isNew", False)
-        save_watches_everywhere(watches, f"Toggle NEW for #{wid}")
-        bot.answer_callback_query(call.id, f"Плашка NEW: {'ВКЛ' if target['isNew'] else 'ВЫКЛ'}")
-    elif action == "del":
-        watches = [w for w in watches if w.get("id") != wid]
-        save_watches_everywhere(watches, f"Delete watch #{wid}")
-        bot.answer_callback_query(call.id, "Удалено из каталога")
-        bot.edit_message_text(
-            f"🗑 <s>{target['brand']} {target['name']}</s> удалены из каталога.",
-            call.message.chat.id,
-            call.message.message_id
-        )
+    with state_lock:
+        st = user_states.get(uid)
+        if not st:
+            return
+        step = st.get("step")
+
+        if step == "photo":
+            bot.send_message(message.chat.id, "📸 Пожалуйста, отправьте именно <b>фотографию</b> часов (не текст).")
+            return
+
+        if step == "brand":
+            st["data"]["brand"] = text
+            st["step"] = "model"
+            bot.send_message(
+                message.chat.id,
+                "⌚ <b>Шаг 3 из 6:</b> Введите название модели (например: <code>Datejust 41 Wimbledon</code>):",
+                reply_markup=cancel_keyboard()
+            )
+            return
+
+        if step == "model":
+            st["data"]["model"] = text
+            st["step"] = "price"
+            bot.send_message(
+                message.chat.id,
+                "💰 <b>Шаг 4 из 6:</b> Введите цену в BYN (только цифры, например: <code>1450</code>):",
+                reply_markup=cancel_keyboard()
+            )
+            return
+
+        if step == "price":
+            digits = re.sub(r"[^\d]", "", text)
+            if not digits:
+                bot.send_message(
+                    message.chat.id,
+                    "⚠️ Введите цену цифрами (например: <code>45800</code>):",
+                    reply_markup=cancel_keyboard()
+                )
+                return
+            st["data"]["price"] = int(digits)
+            st["step"] = "specs"
+            kb = types.ReplyKeyboardMarkup(resize_keyboard=True, row_width=1)
+            kb.add(
+                types.KeyboardButton("Механика с автоподзаводом • Сапфировое стекло • Сталь 904L"),
+                types.KeyboardButton("Кварцевый хронограф • Сапфировое стекло • Водозащита 100м"),
+                types.KeyboardButton("❌ Отмена")
+            )
+            bot.send_message(
+                message.chat.id,
+                "⚙️ <b>Шаг 5 из 6:</b> Введите характеристики (механизм, диаметр, материал) или выберите шаблон:",
+                reply_markup=kb
+            )
+            return
+
+        if step == "specs":
+            st["data"]["specs"] = text
+            st["step"] = "status"
+            kb = types.ReplyKeyboardMarkup(resize_keyboard=True, row_width=2)
+            kb.add(
+                types.KeyboardButton("✅ В наличии"),
+                types.KeyboardButton("⏳ Под заказ"),
+                types.KeyboardButton("❌ Отмена")
+            )
+            bot.send_message(
+                message.chat.id,
+                "📦 <b>Шаг 6 из 6:</b> Выберите статус размещения:",
+                reply_markup=kb
+            )
+            return
+
+        if step == "status":
+            if "наличии" in text.lower():
+                status_val = "stock"
+            elif "заказ" in text.lower():
+                status_val = "order"
+            else:
+                bot.send_message(message.chat.id, "Выберите статус кнопкой: <b>✅ В наличии</b> или <b>⏳ Под заказ</b>.")
+                return
+
+            st["data"]["status"] = status_val
+            item_copy = dict(st["data"])
+            user_states.pop(uid, None)
+
+            bot.send_message(
+                message.chat.id,
+                "⏳ <b>Сохраняю часы на витрину...</b> (займёт 3–5 секунд)",
+                reply_markup=main_keyboard(uid)
+            )
+            threading.Thread(
+                target=publish_watch_async,
+                args=(message.chat.id, uid, item_copy),
+                daemon=True
+            ).start()
+            return
+
 
 if __name__ == "__main__":
     threading.Thread(target=run_web_server, daemon=True).start()
     while True:
         try:
-            bot.infinity_polling(timeout=60, long_polling_timeout=60)
+            logging.info("Starting Royal Time polling...")
+            bot.remove_webhook()
+            time.sleep(1)
+            bot.infinity_polling(timeout=30, long_polling_timeout=25, skip_pending=True)
         except Exception as e:
-            print("Polling error:", e)
-            time.sleep(5)
+            logging.error(f"Polling error: {e}")
+            time.sleep(3)
